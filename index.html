@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>BLOOD HORDE — Blood + WebAssembly</title>
+<style>
+  :root {
+    --bg: #0b0d14;
+    --panel: #141824;
+    --border: #273046;
+    --text: #eef2ff;
+    --muted: #8b98b8;
+    --accent: #ef4444;
+    --cyan: #38bdf8;
+    --green: #22c55e;
+    --gold: #facc15;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .hud {
+    width: 100%;
+    max-width: 520px;
+    padding: 8px 12px 4px;
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 8px;
+    align-items: center;
+    font-size: 13px;
+  }
+  .hp-wrap { display: flex; flex-direction: column; gap: 3px; }
+  .hp-label { display: flex; justify-content: space-between; font-weight: 700; font-size: 12px; }
+  .bar-bg {
+    height: 10px; background: #1e2436; border-radius: 999px; overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .bar-fill { height: 100%; width: 100%; transition: width 0.08s linear; }
+  .bar-hp { background: linear-gradient(90deg, #dc2626, #f87171); }
+  .bar-xp { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+  .stat-pill {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 4px 9px;
+    text-align: center;
+    line-height: 1.15;
+  }
+  .stat-pill .k { display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; }
+  .stat-pill .v { font-weight: 800; font-size: 14px; }
+  .stage-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: 520px;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 8px;
+  }
+  canvas {
+    max-width: 100%;
+    max-height: 100%;
+    aspect-ratio: 3 / 4;
+    background: #0f131f;
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    touch-action: none;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  }
+  .controls {
+    width: 100%;
+    max-width: 520px;
+    padding: 6px 12px 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .hint {
+    flex: 1;
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.3;
+  }
+  .hint strong { color: var(--text); }
+  button.nova-btn {
+    min-width: 150px;
+    height: 48px;
+    border-radius: 12px;
+    border: 2px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    font-weight: 800;
+    font-size: 14px;
+    letter-spacing: 0.4px;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: transform 0.08s, box-shadow 0.15s, border-color 0.15s;
+  }
+  button.nova-btn.ready {
+    background: linear-gradient(135deg, #0284c7, #06b6d4);
+    border-color: #7dd3fc;
+    color: #031521;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.55);
+  }
+  button.nova-btn:active { transform: scale(0.96); }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 10, 18, 0.78);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .overlay.show { display: flex; }
+  .card {
+    background: var(--panel);
+    border: 2px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 22px;
+    text-align: center;
+    max-width: 320px;
+    width: 100%;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+  }
+  .card h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: 1px; }
+  .card.win h1 { color: var(--green); }
+  .card.lose h1 { color: var(--accent); }
+  .card p { margin: 4px 0; color: var(--muted); font-size: 14px; }
+  .card .big-score { font-size: 26px; font-weight: 900; color: var(--gold); margin: 10px 0; }
+  .card button {
+    margin-top: 12px;
+    width: 100%;
+    height: 46px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #ef4444, #f97316);
+    color: #fff;
+    font-weight: 800;
+    font-size: 15px;
+    cursor: pointer;
+  }
+  .err-banner {
+    position: fixed; bottom: 12px; left: 12px; right: 12px;
+    background: #7f1d1d; color: #fecaca; padding: 10px 14px;
+    border-radius: 10px; font-size: 13px; display: none;
+  }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <div class="hp-wrap">
+      <div class="hp-label">
+        <span id="hpText">HP 100/100</span>
+        <span id="lvText">LV 1</span>
+      </div>
+      <div class="bar-bg"><div id="hpBar" class="bar-fill bar-hp"></div></div>
+      <div class="bar-bg" style="height:5px"><div id="xpBar" class="bar-fill bar-xp" style="width:0%"></div></div>
+    </div>
+    <div class="stat-pill"><span class="k">Wave</span><span class="v" id="waveText">1/5</span></div>
+    <div class="stat-pill"><span class="k">Score</span><span class="v" id="scoreText">0</span></div>
+  </div>
+
+  <div class="stage-wrap">
+    <canvas id="arena" width="480" height="640"></canvas>
+    <div id="overlay" class="overlay">
+      <div id="card" class="card">
+        <h1 id="ovTitle">BLOOD HORDE</h1>
+        <div class="big-score" id="ovScore">0</div>
+        <p id="ovMeta"></p>
+        <button id="restartBtn" type="button">PLAY AGAIN</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="hint">
+      <strong>Touch:</strong> drag anywhere on arena to move<br>
+      <strong>Keys:</strong> WASD / Arrows + Space (Nova) · <em>Blood WASM</em>
+    </div>
+    <button id="novaBtn" class="nova-btn" type="button">NOVA 100%</button>
+  </div>
+
+  <div id="errBanner" class="err-banner"></div>
+
+<script>
+(() => {
+  "use strict";
+  // Thin host ONLY: input collection + WASM snapshot rendering.
+  // 100% of game rules, physics, AI, spawning, collisions, and win/lose live in game.wasm (Blood).
+  const W = 480, H = 640, SNAP_FLOATS = 2048;
+  const canvas = document.getElementById("arena");
+  const ctx = canvas.getContext("2d");
+  const hpText = document.getElementById("hpText");
+  const lvText = document.getElementById("lvText");
+  const hpBar = document.getElementById("hpBar");
+  const xpBar = document.getElementById("xpBar");
+  const waveText = document.getElementById("waveText");
+  const scoreText = document.getElementById("scoreText");
+  const novaBtn = document.getElementById("novaBtn");
+  const overlay = document.getElementById("overlay");
+  const card = document.getElementById("card");
+  const ovTitle = document.getElementById("ovTitle");
+  const ovScore = document.getElementById("ovScore");
+  const ovMeta = document.getElementById("ovMeta");
+  const restartBtn = document.getElementById("restartBtn");
+  const errBanner = document.getElementById("errBanner");
+
+  const keys = new Set();
+  let novaQueued = false;
+  let joyActive = false, joyId = null, joyOriginX = 0, joyOriginY = 0, joyDx = 0, joyDy = 0;
+
+  window.addEventListener("keydown", (e) => {
+    if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"," "].includes(e.key)) e.preventDefault();
+    keys.add(e.key.toLowerCase());
+    if (e.code === "Space") novaQueued = true;
+    if (e.key.toLowerCase() === "r" && restartAction) restartAction();
+  });
+  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+  novaBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); novaQueued = true; });
+
+  function canvasPoint(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+  }
+  canvas.addEventListener("pointerdown", (e) => {
+    if (joyActive) return;
+    canvas.setPointerCapture(e.pointerId);
+    const p = canvasPoint(e);
+    joyActive = true; joyId = e.pointerId;
+    joyOriginX = p.x; joyOriginY = p.y;
+    joyDx = 0; joyDy = 0;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!joyActive || e.pointerId !== joyId) return;
+    const p = canvasPoint(e);
+    const dx = p.x - joyOriginX, dy = p.y - joyOriginY;
+    const maxR = 52;
+    const d = Math.hypot(dx, dy);
+    if (d > 4) {
+      const k = Math.min(1, d / maxR);
+      joyDx = (dx / d) * k;
+      joyDy = (dy / d) * k;
+    } else {
+      joyDx = 0; joyDy = 0;
+    }
+  });
+  function endJoy(e) {
+    if (e.pointerId !== joyId) return;
+    joyActive = false; joyId = null; joyDx = 0; joyDy = 0;
+  }
+  canvas.addEventListener("pointerup", endJoy);
+  canvas.addEventListener("pointercancel", endJoy);
+
+  function getMoveInput() {
+    let mx = 0, my = 0;
+    if (keys.has("a") || keys.has("arrowleft")) mx -= 1;
+    if (keys.has("d") || keys.has("arrowright")) mx += 1;
+    if (keys.has("w") || keys.has("arrowup")) my -= 1;
+    if (keys.has("s") || keys.has("arrowdown")) my += 1;
+    if (mx !== 0 || my !== 0) return [mx, my];
+    if (joyActive) return [joyDx, joyDy];
+    return [0, 0];
+  }
+
+  let restartAction = null;
+
+  function showError(msg) {
+    errBanner.textContent = msg;
+    errBanner.style.display = "block";
+  }
+
+  async function loadWasm() {
+    const resp = await fetch("./game.wasm");
+    if (!resp.ok) throw new Error("Failed to load game.wasm (HTTP " + resp.status + ")");
+    const bytes = await resp.arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    return instance.exports;
+  }
+
+  function render(snap) {
+    const status = snap[0] | 0;
+    const score = snap[1] | 0;
+    const wave = snap[2] | 0;
+    const maxWaves = snap[3] | 0;
+    const hp = snap[4] | 0;
+    const maxHp = Math.max(1, snap[5] | 0);
+    const px = snap[6], py = snap[7];
+    const invuln = snap[8];
+    const level = snap[9] | 0;
+    const xp = snap[10];
+    const xpNext = Math.max(1, snap[11]);
+    const novaCharge = snap[12] | 0;
+    const novaFlash = snap[13];
+    const wavePause = snap[14];
+    const kills = snap[15] | 0;
+    const elapsedMs = snap[16] | 0;
+    const zCount = snap[17] | 0;
+    const bCount = snap[18] | 0;
+    const oCount = snap[19] | 0;
+
+    // HUD
+    hpText.textContent = `HP ${hp}/${maxHp}`;
+    lvText.textContent = level >= 4 ? "LV MAX" : `LV ${level}`;
+    hpBar.style.width = `${Math.max(0, Math.min(100, (hp / maxHp) * 100))}%`;
+    xpBar.style.width = level >= 4 ? "100%" : `${Math.min(100, (xp / xpNext) * 100)}%`;
+    waveText.textContent = `${wave}/${maxWaves}`;
+    scoreText.textContent = String(score);
+    novaBtn.textContent = novaCharge >= 100 ? "NOVA READY!" : `NOVA ${novaCharge}%`;
+    novaBtn.classList.toggle("ready", novaCharge >= 100);
+
+    // Background + grid
+    ctx.fillStyle = "#0e121e";
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(56, 75, 110, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 40; x < W; x += 40) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+    for (let y = 40; y < H; y += 40) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke();
+
+    // Nova expanding shockwave ring
+    if (novaFlash > 0) {
+      const t = 1 - novaFlash / 420;
+      const r = 20 + t * 155;
+      ctx.save();
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - t) * 0.9})`;
+      ctx.fillStyle = `rgba(56, 189, 248, ${(1 - t) * 0.16})`;
+      ctx.lineWidth = 6 * (1 - t) + 1.5;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    let idx = 20;
+    const zStart = idx;
+    idx += zCount * 6;
+    const bStart = idx;
+    idx += bCount * 4;
+    const oStart = idx;
+
+    // Draw orbs
+    for (let i = 0; i < oCount; i++) {
+      const ox = snap[oStart + i * 3];
+      const oy = snap[oStart + i * 3 + 1];
+      const kind = snap[oStart + i * 3 + 2] | 0;
+      if (kind === 1) {
+        ctx.fillStyle = "#22c55e";
+        ctx.fillRect(ox - 6, oy - 2, 12, 4);
+        ctx.fillRect(ox - 2, oy - 6, 4, 12);
+      } else {
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.moveTo(ox, oy - 6);
+        ctx.lineTo(ox + 5, oy);
+        ctx.lineTo(ox, oy + 6);
+        ctx.lineTo(ox - 5, oy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Draw bullets
+    ctx.lineCap = "round";
+    for (let i = 0; i < bCount; i++) {
+      const bx = snap[bStart + i * 4];
+      const by = snap[bStart + i * 4 + 1];
+      const vx = snap[bStart + i * 4 + 2];
+      const vy = snap[bStart + i * 4 + 3];
+      const mag = Math.hypot(vx, vy) || 1;
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx - (vx / mag) * 10, by - (vy / mag) * 10);
+      ctx.stroke();
+    }
+
+    // Draw zombies + track Boss HP bar
+    let bossHp = 0, bossMax = 0;
+    for (let i = 0; i < zCount; i++) {
+      const zx = snap[zStart + i * 6];
+      const zy = snap[zStart + i * 6 + 1];
+      const zhp = snap[zStart + i * 6 + 2];
+      const zmax = Math.max(1, snap[zStart + i * 6 + 3]);
+      const kind = snap[zStart + i * 6 + 4] | 0;
+      const r = snap[zStart + i * 6 + 5];
+
+      const fill = kind === 3 ? "#dc2626" : kind === 2 ? "#a855f7" : kind === 1 ? "#f97316" : "#4ade80";
+      const stroke = kind === 3 ? "#fef08a" : "#0b0d14";
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = kind === 3 ? 3 : 2;
+      ctx.beginPath();
+      ctx.arc(zx, zy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Eyes facing player
+      const ang = Math.atan2(py - zy, px - zx);
+      const ex = zx + Math.cos(ang) * (r * 0.42);
+      const ey = zy + Math.sin(ang) * (r * 0.42);
+      ctx.fillStyle = "#0b0d14";
+      ctx.beginPath();
+      ctx.arc(ex - Math.sin(ang) * (r * 0.25), ey + Math.cos(ang) * (r * 0.25), Math.max(1.8, r * 0.14), 0, Math.PI * 2);
+      ctx.arc(ex + Math.sin(ang) * (r * 0.25), ey - Math.cos(ang) * (r * 0.25), Math.max(1.8, r * 0.14), 0, Math.PI * 2);
+      ctx.fill();
+
+      if (zhp < zmax) {
+        const bw = r * 2;
+        ctx.fillStyle = "rgba(0,0,0,0.6)";
+        ctx.fillRect(zx - r, zy - r - 8, bw, 4);
+        ctx.fillStyle = "#ef4444";
+        ctx.fillRect(zx - r, zy - r - 8, bw * (zhp / zmax), 4);
+      }
+      if (kind === 3) { bossHp = zhp; bossMax = zmax; }
+    }
+
+    // Boss banner bar
+    if (bossMax > 0) {
+      ctx.fillStyle = "rgba(15, 20, 34, 0.85)";
+      ctx.fillRect(40, 14, W - 80, 22);
+      ctx.fillStyle = "#dc2626";
+      ctx.fillRect(42, 16, (W - 84) * (bossHp / bossMax), 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 11px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillText(`BLOOD OVERLORD  ${bossHp | 0} / ${bossMax | 0}`, W / 2, 29);
+    }
+
+    // Player
+    ctx.save();
+    const blink = invuln > 0 && ((invuln / 70) | 0) % 2 === 0;
+    ctx.fillStyle = blink ? "#fca5a5" : "#f8fafc";
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(px, py, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Wave transition banner
+    if (wavePause > 0 && status === 0) {
+      ctx.fillStyle = "rgba(11, 13, 20, 0.72)";
+      ctx.fillRect(80, H * 0.44, W - 160, 54);
+      ctx.fillStyle = "#fde047";
+      ctx.font = "900 22px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillText(wave === maxWaves ? "FINAL BOSS WAVE!" : `WAVE ${wave}`, W / 2, H * 0.44 + 35);
+    }
+
+    // Floating virtual joystick indicator
+    if (joyActive) {
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(joyOriginX, joyOriginY, 44, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(56, 189, 248, 0.55)";
+      ctx.beginPath();
+      ctx.arc(joyOriginX + joyDx * 44, joyOriginY + joyDy * 44, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Win / Lose overlay
+    if (status === 1 || status === 2) {
+      overlay.classList.add("show");
+      card.className = "card " + (status === 1 ? "win" : "lose");
+      ovTitle.textContent = status === 1 ? "VICTORY!" : "OVERRUN";
+      ovScore.textContent = `SCORE ${score}`;
+      ovMeta.textContent = `Wave ${wave}/${maxWaves} · ${kills} kills · ${(elapsedMs / 1000).toFixed(1)}s`;
+    } else {
+      overlay.classList.remove("show");
+    }
+  }
+
+  loadWasm().then((e) => {
+    if (e.__wasm_call_ctors) e.__wasm_call_ctors();
+    const snapPtr = e.blood_alloc(SNAP_FLOATS * 4, 16) >>> 0;
+    if (!snapPtr) throw new Error("blood_alloc failed");
+    const handle = e.game_create(BigInt((Date.now() & 0x7fffffff) || 1));
+    if (handle === 0n) throw new Error("game_create failed");
+
+    restartAction = () => {
+      joyActive = false; joyId = null; joyDx = 0; joyDy = 0; novaQueued = false;
+      e.game_reset(handle, BigInt((Date.now() & 0x7fffffff) || 1));
+      overlay.classList.remove("show");
+    };
+    restartBtn.addEventListener("click", restartAction);
+
+    let last = performance.now();
+    function frame(now) {
+      const dtMs = Math.min(50, Math.max(1, Math.round(now - last)));
+      last = now;
+      const [mx, my] = getMoveInput();
+      const nova = novaQueued ? 1 : 0;
+      novaQueued = false;
+      e.game_step(handle, dtMs, mx, my, nova);
+      e.game_snapshot(handle, snapPtr, SNAP_FLOATS);
+      const snap = new Float32Array(e.memory.buffer, snapPtr, SNAP_FLOATS);
+      render(snap);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }).catch((err) => {
+    showError("WASM Error: " + err.message + " (serve via HTTP, e.g. python3 -m http.server)");
+  });
+})();
+</script>
+</body>
+</html>

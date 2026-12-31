@@ -1,0 +1,43 @@
+namespace blood_horde
+
+@export("game_create")
+pub fn game_create(seed: u64) -> u64 {
+    match std.hot.try_box_new(new_game(seed)) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("game_reset")
+pub fn game_reset(handle: u64, seed: u64) -> u32 {
+    let ok = std.hot.try_with_box_mut<Game, u32>(handle) { mut g =>
+        reset_game(mut g, seed)
+        1
+    }
+    ok ?? 0
+}
+
+@export("game_step")
+pub fn game_step(handle: u64, dt_ms: u32, move_x: f32, move_y: f32, nova_pressed: u32) -> u32 {
+    let res = std.hot.try_with_box_mut<Game, u32>(handle) { mut g =>
+        step_game(mut g, dt_ms, move_x, move_y, nova_pressed != 0)
+    }
+    res ?? 2
+}
+
+@export("game_snapshot")
+pub fn game_snapshot(handle: u64, mut out: [f32]) -> u32 {
+    match move std.hot.try_box_take<Game>(handle) {
+        .Some(g) => {
+            let written = write_snapshot(g, mut out)
+            let _ = std.hot.try_box_put<Game>(handle, move g)
+            written
+        }
+        .None => 0,
+    }
+}
+
+@export("game_destroy")
+pub fn game_destroy(handle: u64) -> u32 {
+    if std.hot.try_box_drop<Game>(handle) { 1 } else { 0 }
+}

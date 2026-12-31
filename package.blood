@@ -1,0 +1,8 @@
+Package {
+    name: "blood_horde"
+    version: "0.1.0"
+    entry: "blood_horde.main"
+    ffi: Ffi {
+        symbols: ["game_*"]
+    }
+}

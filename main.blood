@@ -1,0 +1,123 @@
+namespace blood_horde
+
+priv fn run_demo() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let g = new_game(20261231u64)
+    std.sys.Stdio.write_out("=== BLOOD HORDE (Native CLI Automated Playthrough) ===\n")?
+    std.sys.Stdio.write_out("Legend: @=Player  z=Walker  r=Runner  B=Brute  X=Boss  o=Bolt  *=XP  +=Medkit\n\n")?
+
+    let printed_wave: u32 = 0
+    for tick in 0u32..4500 {
+        if g.status != Status.Playing {
+            break
+        }
+        // Simple kiting AI in demo: evade nearest zombie while orbiting arena center
+        let dx_sum: f32 = (ARENA_W * 0.5 - g.player_x) * 0.004
+        let dy_sum: f32 = (ARENA_H * 0.5 - g.player_y) * 0.004
+        let near_count: u32 = 0
+        for i in 0u64..g.zombies.len() {
+            let rx = g.player_x - g.zombies[i].x
+            let ry = g.player_y - g.zombies[i].y
+            let d = std.f32.sqrt(rx * rx + ry * ry)
+            if d > 0.1 && d < 170.0 {
+                let weight = (170.0 - d) / 170.0
+                dx_sum = dx_sum + (rx / d) * weight * 2.2
+                dy_sum = dy_sum + (ry / d) * weight * 2.2
+            }
+            if d < 120.0 {
+                near_count = near_count + 1
+            }
+        }
+        // Pull gently toward nearby orbs if safe
+        if near_count == 0 && !g.orbs.is_empty() {
+            dx_sum = dx_sum + (g.orbs[0].x - g.player_x) * 0.01
+            dy_sum = dy_sum + (g.orbs[0].y - g.player_y) * 0.01
+        }
+        let use_nova = g.nova_charge >= 100 && near_count >= 2
+        let _ = step_game(mut g, 50, dx_sum, dy_sum, use_nova)
+
+        if g.wave != printed_wave && g.wave_pause_ms == 0 && !g.zombies.is_empty() {
+            printed_wave = g.wave
+            std.sys.Stdio.write_out("--- Snapshot: Wave ${g.wave} (t=${g.elapsed_ms}ms) ---\n")?
+            std.sys.Stdio.write_out(render_ascii(g))?
+            std.sys.Stdio.write_out("\n")?
+        } else if tick == 30 {
+            std.sys.Stdio.write_out("--- Snapshot: Early Combat (t=${g.elapsed_ms}ms) ---\n")?
+            std.sys.Stdio.write_out(render_ascii(g))?
+            std.sys.Stdio.write_out("\n")?
+        }
+    }
+    std.sys.Stdio.write_out("--- Final State (t=${g.elapsed_ms}ms) ---\n")?
+    std.sys.Stdio.write_out(render_ascii(g))?
+}
+
+priv fn run_interactive() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let g = new_game(1337u64)
+    std.sys.Stdio.write_out("BLOOD HORDE CLI — commands: w/a/s/d (move), n (nova), . (wait), r (reset), q (quit)\n")?
+    std.sys.Stdio.write_out("Type one or more commands and press Enter (e.g. 'ddn'):\n")?
+    std.sys.Stdio.write_out(render_ascii(g))?
+
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let running = true
+    while running {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0 {
+            break
+        }
+        let chunk = buf.view_of()
+        for i in 0u64..chunk.len() {
+            let ch = chunk[i]
+            if ch == 113u8 || ch == 81u8 { // 'q'/'Q'
+                std.sys.Stdio.write_out("Quit.\n")?
+                running = false
+                break
+            }
+            if ch == 114u8 || ch == 82u8 { // 'r'/'R'
+                reset_game(mut g, 1337u64)
+                std.sys.Stdio.write_out("Reset!\n")?
+                std.sys.Stdio.write_out(render_ascii(g))?
+                continue
+            }
+            let mx: f32 = 0.0
+            let my: f32 = 0.0
+            let nova = false
+            let valid = true
+            if ch == 119u8 || ch == 87u8 { // 'w'
+                my = -1.0
+            } else if ch == 115u8 || ch == 83u8 { // 's'
+                my = 1.0
+            } else if ch == 97u8 || ch == 65u8 { // 'a'
+                mx = -1.0
+            } else if ch == 100u8 || ch == 68u8 { // 'd'
+                mx = 1.0
+            } else if ch == 110u8 || ch == 78u8 { // 'n'
+                nova = true
+            } else if ch == 46u8 { // '.'
+                valid = true
+            } else {
+                valid = false
+            }
+            if valid {
+                // Each command advances 400 ms (8 ticks of 50 ms) for responsive turn-based play
+                for t in 0u32..8 {
+                    let trig = nova && t == 0
+                    let _ = step_game(mut g, 50, mx, my, trig)
+                }
+                std.sys.Stdio.write_out(render_ascii(g))?
+                if g.status != Status.Playing {
+                    running = false
+                    break
+                }
+            }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "--demo" {
+        run_demo()?
+    } else {
+        run_interactive()?
+    }
+}

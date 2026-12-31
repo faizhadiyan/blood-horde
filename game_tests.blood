@@ -1,0 +1,221 @@
+namespace blood_horde
+
+test "player movement and arena clamping" {
+    let g = new_game(42u64)
+    let start_x = g.player_x
+    let start_y = g.player_y
+    let _ = step_game(mut g, 100, 1.0, 0.0, false)
+    assert g.player_x > start_x
+    assert g.player_y == start_y
+
+    // Clamp to left/top wall
+    for _ in 0u32..40 {
+        let _ = step_game(mut g, 100, -1.0, -1.0, false)
+    }
+    assert g.player_x >= PLAYER_RADIUS - 0.01
+    assert g.player_y >= PLAYER_RADIUS - 0.01
+    assert g.player_x <= PLAYER_RADIUS + 0.5
+    assert g.player_y <= PLAYER_RADIUS + 0.5
+}
+
+test "auto-fire kills zombie drops orb and adds score" {
+    let g = new_game(7u64)
+    g.wave_to_spawn = 1
+    g.wave_spawn_cd_ms = 5000
+    g.fire_cd_ms = 0
+    g.zombies.push(Zombie {
+        x: g.player_x + 140.0,
+        y: g.player_y,
+        hp: 1,
+        max_hp: 1,
+        speed: 0.0,
+        radius: 13.0,
+        damage: 10,
+        score_value: 10,
+        kind: ZombieKind.Walker,
+    })
+    for _ in 0u32..16 {
+        let _ = step_game(mut g, 30, 0.0, 0.0, false)
+    }
+    assert g.kills == 1
+    assert g.score >= 10
+    assert g.zombies.is_empty()
+    assert g.orbs.len() == 1
+}
+
+test "nova shockwave damages nearby zombies and drains charge" {
+    let g = new_game(99u64)
+    g.wave_to_spawn = 0
+    g.fire_cd_ms = 5000
+    g.nova_charge = 100
+    // One walker inside radius (dies to 4 dmg), one brute inside radius (takes 4 dmg -> 2 hp and pushed back)
+    g.zombies.push(Zombie {
+        x: g.player_x + 50.0,
+        y: g.player_y,
+        hp: 2,
+        max_hp: 2,
+        speed: 0.0,
+        radius: 13.0,
+        damage: 10,
+        score_value: 10,
+        kind: ZombieKind.Walker,
+    })
+    g.zombies.push(Zombie {
+        x: g.player_x - 60.0,
+        y: g.player_y,
+        hp: 6,
+        max_hp: 6,
+        speed: 0.0,
+        radius: 19.0,
+        damage: 20,
+        score_value: 35,
+        kind: ZombieKind.Brute,
+    })
+    let _ = step_game(mut g, 20, 0.0, 0.0, true)
+    assert g.nova_charge == 0
+    assert g.nova_flash_ms > 0
+    assert g.kills == 1
+    assert g.zombies.len() == 1
+    assert g.zombies[0].hp == 2
+    assert g.zombies[0].x < g.player_x - 100.0
+}
+
+test "orb pickup levels up weapon and medkit heals" {
+    let g = new_game(123u64)
+    g.wave_to_spawn = 1
+    g.wave_spawn_cd_ms = 5000
+    g.hp = 50
+    for _ in 0u32..5 {
+        g.orbs.push(Orb {
+            x: g.player_x + 2.0,
+            y: g.player_y,
+            kind: OrbKind.Xp,
+            ttl_ms: 5000,
+        })
+    }
+    g.orbs.push(Orb {
+        x: g.player_x - 2.0,
+        y: g.player_y,
+        kind: OrbKind.Medkit,
+        ttl_ms: 5000,
+    })
+    let _ = step_game(mut g, 20, 0.0, 0.0, false)
+    assert g.level == 2
+    assert g.hp == 75
+    assert g.orbs.is_empty()
+}
+
+test "wave clear advances wave and heals player" {
+    let g = new_game(321u64)
+    g.wave = 1
+    g.wave_to_spawn = 0
+    g.hp = 60
+    let _ = step_game(mut g, 20, 0.0, 0.0, false)
+    assert g.wave == 2
+    assert g.hp == 75
+    assert g.wave_pause_ms > 0
+}
+
+test "contact damage triggers defeat when hp reaches zero" {
+    let g = new_game(555u64)
+    g.wave_to_spawn = 0
+    g.fire_cd_ms = 5000
+    g.hp = 10
+    g.zombies.push(Zombie {
+        x: g.player_x + 4.0,
+        y: g.player_y,
+        hp: 5,
+        max_hp: 5,
+        speed: 50.0,
+        radius: 13.0,
+        damage: 12,
+        score_value: 10,
+        kind: ZombieKind.Walker,
+    })
+    let st = step_game(mut g, 20, 0.0, 0.0, false)
+    assert g.hp == 0
+    assert g.status == Status.Lost
+    assert st == 2
+}
+
+test "clearing final wave boss triggers victory" {
+    let g = new_game(888u64)
+    g.wave = MAX_WAVES
+    g.boss_spawned = true
+    g.wave_to_spawn = 0
+    g.wave_pause_ms = 0
+    g.nova_charge = 100
+    g.zombies.push(Zombie {
+        x: g.player_x + 40.0,
+        y: g.player_y,
+        hp: 3,
+        max_hp: 36,
+        speed: 10.0,
+        radius: 28.0,
+        damage: 28,
+        score_value: 250,
+        kind: ZombieKind.Boss,
+    })
+    let st = step_game(mut g, 20, 0.0, 0.0, true)
+    assert g.status == Status.Won
+    assert st == 1
+    assert g.score >= 750
+}
+
+test "snapshot encodes header and entities safely" {
+    let g = new_game(101u64)
+    g.zombies.push(Zombie {
+        x: 120.0,
+        y: 200.0,
+        hp: 2,
+        max_hp: 2,
+        speed: 66.0,
+        radius: 13.0,
+        damage: 12,
+        score_value: 10,
+        kind: ZombieKind.Walker,
+    })
+    let buf = Vec.filled<f32>(64, 0.0)
+    let written = write_snapshot(g, mut buf.items.slice_mut(0, 64))
+    assert written == 26
+    assert buf[0] == 0.0
+    assert buf[4] == 100.0
+    assert buf[17] == 1.0
+    assert buf[20] == 120.0
+    assert buf[21] == 200.0
+
+    // Too-small buffer returns 0 safely without trapping
+    let tiny = Vec.filled<f32>(4, 0.0)
+    assert write_snapshot(g, mut tiny.items.slice_mut(0, 4)) == 0
+}
+
+test "simulation is deterministic for same seed and inputs" {
+    let a = new_game(2026u64)
+    let b = new_game(2026u64)
+    for t in 0u32..120 {
+        let mx: f32 = if (t % 20) < 10 { 0.8 } else { -0.6 }
+        let my: f32 = if (t % 30) < 15 { 0.5 } else { -0.5 }
+        let nova = t == 60
+        let _ = step_game(mut a, 50, mx, my, nova)
+        let _ = step_game(mut b, 50, mx, my, nova)
+    }
+    assert a.score == b.score
+    assert a.kills == b.kills
+    assert a.hp == b.hp
+    assert a.player_x == b.player_x
+    assert a.player_y == b.player_y
+    assert a.zombies.len() == b.zombies.len()
+}
+
+test "wasm handle lifecycle works end to end" {
+    let h = game_create(777u64)
+    assert h != 0
+    let st = game_step(h, 50, 1.0, 0.0, 0)
+    assert st == 0
+    let buf = Vec.filled<f32>(64, 0.0)
+    let n = game_snapshot(h, mut buf.items.slice_mut(0, 64))
+    assert n >= 20
+    assert buf[6] > ARENA_W * 0.5
+    assert game_reset(h, 888u64) == 1
+    assert game_destroy(h) == 1
+}

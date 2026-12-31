@@ -1,0 +1,816 @@
+namespace blood_horde
+
+pub const ARENA_W: f32 = 480.0
+pub const ARENA_H: f32 = 640.0
+pub const PLAYER_RADIUS: f32 = 14.0
+pub const PLAYER_SPEED: f32 = 175.0
+pub const PLAYER_MAX_HP: u32 = 100
+pub const MAX_WAVES: u32 = 5
+pub const NOVA_RADIUS: f32 = 155.0
+pub const NOVA_DAMAGE: u32 = 4
+pub const NOVA_FLASH_MS: u32 = 420
+pub const SNAPSHOT_HEADER: u64 = 20
+
+@derive(Copy, Eq)
+pub enum Status {
+    Playing,
+    Won,
+    Lost,
+}
+
+@derive(Copy, Eq)
+pub enum ZombieKind {
+    Walker,
+    Runner,
+    Brute,
+    Boss,
+}
+
+@derive(Copy, Eq)
+pub enum OrbKind {
+    Xp,
+    Medkit,
+}
+
+@derive(Copy)
+pub struct Zombie {
+    pub x: f32
+    pub y: f32
+    pub hp: u32
+    pub max_hp: u32
+    pub speed: f32
+    pub radius: f32
+    pub damage: u32
+    pub score_value: u32
+    pub kind: ZombieKind
+}
+
+@derive(Copy)
+pub struct Bullet {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub damage: u32
+    pub ttl_ms: u32
+}
+
+@derive(Copy)
+pub struct Orb {
+    pub x: f32
+    pub y: f32
+    pub kind: OrbKind
+    pub ttl_ms: u32
+}
+
+pub struct Game {
+    pub status: Status
+    pub rng: u64
+    pub elapsed_ms: u32
+    pub score: u32
+    pub kills: u32
+    pub wave: u32
+    pub wave_to_spawn: u32
+    pub wave_spawn_cd_ms: u32
+    pub wave_pause_ms: u32
+    pub boss_spawned: bool
+    pub player_x: f32
+    pub player_y: f32
+    pub hp: u32
+    pub max_hp: u32
+    pub invuln_ms: u32
+    pub fire_cd_ms: u32
+    pub level: u32
+    pub xp: u32
+    pub xp_next: u32
+    pub nova_charge: u32
+    pub nova_accum_ms: u32
+    pub nova_flash_ms: u32
+    pub zombies: Vec<Zombie>
+    pub bullets: Vec<Bullet>
+    pub orbs: Vec<Orb>
+}
+
+priv fn sub_sat_u32(a: u32, b: u32) -> u32 {
+    if a > b { a - b } else { 0 }
+}
+
+@overflow(wrap)
+priv fn rng_next(mut state: u64) -> u64 {
+    let x = state
+    if x == 0 {
+        x = 0x9E37_79B9_7F4A_7C15u64
+    }
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    state = x
+    x
+}
+
+priv fn rng_u32(mut state: u64, bound: u32) -> u32 {
+    if bound <= 1 {
+        return 0
+    }
+    let v = rng_next(mut state)
+    (v % bound.to_u64()).to_u32()
+}
+
+priv fn rng_unit(mut state: u64) -> f32 {
+    let v = (rng_next(mut state) >> 40).to_u32()
+    v.to_f32() / 16777216.0
+}
+
+priv fn sanitize_axis(v: f32) -> f32 {
+    if std.f32.is_nan(v) || std.f32.is_infinite(v) {
+        0.0
+    } else {
+        std.f32.clamp(v, -1.0, 1.0)
+    }
+}
+
+priv fn status_code(s: Status) -> u32 {
+    match s {
+        Status.Playing => 0,
+        Status.Won => 1,
+        Status.Lost => 2,
+    }
+}
+
+priv fn zombie_kind_code(k: ZombieKind) -> u32 {
+    match k {
+        ZombieKind.Walker => 0,
+        ZombieKind.Runner => 1,
+        ZombieKind.Brute => 2,
+        ZombieKind.Boss => 3,
+    }
+}
+
+priv fn orb_kind_code(k: OrbKind) -> u32 {
+    match k {
+        OrbKind.Xp => 0,
+        OrbKind.Medkit => 1,
+    }
+}
+
+priv fn wave_spawn_count(wave: u32) -> u32 {
+    match wave {
+        1 => 10,
+        2 => 14,
+        3 => 18,
+        4 => 22,
+        _ => 12,
+    }
+}
+
+priv fn wave_spawn_interval(wave: u32) -> u32 {
+    match wave {
+        1 => 900,
+        2 => 760,
+        3 => 650,
+        4 => 560,
+        _ => 720,
+    }
+}
+
+priv fn fire_cooldown_for_level(level: u32) -> u32 {
+    match level {
+        1 => 400,
+        2 => 310,
+        3 => 290,
+        _ => 240,
+    }
+}
+
+priv fn bullet_damage_for_level(level: u32) -> u32 {
+    if level <= 1 { 1 } else { 2 }
+}
+
+priv fn make_zombie(kind: ZombieKind, x: f32, y: f32) -> Zombie {
+    match kind {
+        ZombieKind.Walker => Zombie {
+            x: x,
+            y: y,
+            hp: 2,
+            max_hp: 2,
+            speed: 66.0,
+            radius: 13.0,
+            damage: 12,
+            score_value: 10,
+            kind: ZombieKind.Walker,
+        },
+        ZombieKind.Runner => Zombie {
+            x: x,
+            y: y,
+            hp: 1,
+            max_hp: 1,
+            speed: 112.0,
+            radius: 10.0,
+            damage: 10,
+            score_value: 15,
+            kind: ZombieKind.Runner,
+        },
+        ZombieKind.Brute => Zombie {
+            x: x,
+            y: y,
+            hp: 6,
+            max_hp: 6,
+            speed: 48.0,
+            radius: 19.0,
+            damage: 22,
+            score_value: 35,
+            kind: ZombieKind.Brute,
+        },
+        ZombieKind.Boss => Zombie {
+            x: x,
+            y: y,
+            hp: 36,
+            max_hp: 36,
+            speed: 60.0,
+            radius: 28.0,
+            damage: 28,
+            score_value: 250,
+            kind: ZombieKind.Boss,
+        },
+    }
+}
+
+priv fn pick_edge_spawn(mut rng: u64) -> (f32, f32) {
+    let side = rng_u32(mut rng, 4)
+    let t = rng_unit(mut rng)
+    match side {
+        0 => (20.0 + t * (ARENA_W - 40.0), 16.0),
+        1 => (20.0 + t * (ARENA_W - 40.0), ARENA_H - 16.0),
+        2 => (16.0, 20.0 + t * (ARENA_H - 40.0)),
+        _ => (ARENA_W - 16.0, 20.0 + t * (ARENA_H - 40.0)),
+    }
+}
+
+priv fn pick_zombie_kind(wave: u32, mut rng: u64) -> ZombieKind {
+    let roll = rng_u32(mut rng, 100)
+    if wave <= 1 {
+        ZombieKind.Walker
+    } else if wave == 2 {
+        if roll < 38 { ZombieKind.Runner } else { ZombieKind.Walker }
+    } else if wave == 3 {
+        if roll < 18 {
+            ZombieKind.Brute
+        } else if roll < 52 {
+            ZombieKind.Runner
+        } else {
+            ZombieKind.Walker
+        }
+    } else {
+        if roll < 24 {
+            ZombieKind.Brute
+        } else if roll < 62 {
+            ZombieKind.Runner
+        } else {
+            ZombieKind.Walker
+        }
+    }
+}
+
+pub fn new_game(seed: u64) -> Game {
+    let clean_seed = if seed == 0 { 0xB100_D400_DE01u64 } else { seed }
+    Game {
+        status: Status.Playing,
+        rng: clean_seed,
+        elapsed_ms: 0,
+        score: 0,
+        kills: 0,
+        wave: 1,
+        wave_to_spawn: wave_spawn_count(1),
+        wave_spawn_cd_ms: 250,
+        wave_pause_ms: 0,
+        boss_spawned: false,
+        player_x: ARENA_W * 0.5,
+        player_y: ARENA_H * 0.5,
+        hp: PLAYER_MAX_HP,
+        max_hp: PLAYER_MAX_HP,
+        invuln_ms: 0,
+        fire_cd_ms: 150,
+        level: 1,
+        xp: 0,
+        xp_next: 5,
+        nova_charge: 100,
+        nova_accum_ms: 0,
+        nova_flash_ms: 0,
+        zombies: Vec.with_capacity<Zombie>(64),
+        bullets: Vec.with_capacity<Bullet>(64),
+        orbs: Vec.with_capacity<Orb>(64),
+    }
+}
+
+pub fn reset_game(mut g: Game, seed: u64) {
+    g = new_game(seed)
+}
+
+priv fn spawn_wave_enemies(mut g: Game, dt_ms: u32) {
+    if g.wave_pause_ms > 0 {
+        g.wave_pause_ms = sub_sat_u32(g.wave_pause_ms, dt_ms)
+        return
+    }
+    if g.wave == MAX_WAVES && !g.boss_spawned {
+        g.boss_spawned = true
+        g.zombies.push(make_zombie(ZombieKind.Boss, ARENA_W * 0.5, 36.0))
+    }
+    if g.wave_to_spawn == 0 {
+        return
+    }
+    if g.wave_spawn_cd_ms > dt_ms {
+        g.wave_spawn_cd_ms = g.wave_spawn_cd_ms - dt_ms
+        return
+    }
+    let (sx, sy) = pick_edge_spawn(mut g.rng)
+    let kind = pick_zombie_kind(g.wave, mut g.rng)
+    g.zombies.push(make_zombie(kind, sx, sy))
+    g.wave_to_spawn = g.wave_to_spawn - 1
+    g.wave_spawn_cd_ms = wave_spawn_interval(g.wave)
+}
+
+priv fn trigger_nova(mut g: Game) {
+    if g.nova_charge < 100 {
+        return
+    }
+    g.nova_charge = 0
+    g.nova_accum_ms = 0
+    g.nova_flash_ms = NOVA_FLASH_MS
+    let px = g.player_x
+    let py = g.player_y
+    for i in 0u64..g.zombies.len() {
+        let zx = g.zombies[i].x
+        let zy = g.zombies[i].y
+        let dx = zx - px
+        let dy = zy - py
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        if dist <= NOVA_RADIUS + g.zombies[i].radius {
+            g.zombies[i].hp = sub_sat_u32(g.zombies[i].hp, NOVA_DAMAGE)
+            if g.zombies[i].hp > 0 {
+                let nx = if dist > 0.001 { dx / dist } else { 0.0 }
+                let ny = if dist > 0.001 { dy / dist } else { -1.0 }
+                let push: f32 = match g.zombies[i].kind {
+                    ZombieKind.Boss => 36.0,
+                    _ => 92.0,
+                }
+                let r = g.zombies[i].radius
+                g.zombies[i].x = std.f32.clamp(zx + nx * push, r, ARENA_W - r)
+                g.zombies[i].y = std.f32.clamp(zy + ny * push, r, ARENA_H - r)
+            }
+        }
+    }
+}
+
+priv fn fire_auto_weapon(mut g: Game, dt_ms: u32) {
+    if g.fire_cd_ms > dt_ms {
+        g.fire_cd_ms = g.fire_cd_ms - dt_ms
+        return
+    }
+    if g.zombies.is_empty() {
+        g.fire_cd_ms = 0
+        return
+    }
+    // Find nearest living zombie
+    let best_idx: u64 = 0
+    let best_d2: f32 = 1_000_000_000.0
+    let found = false
+    for i in 0u64..g.zombies.len() {
+        if g.zombies[i].hp > 0 {
+            let dx = g.zombies[i].x - g.player_x
+            let dy = g.zombies[i].y - g.player_y
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_idx = i
+                found = true
+            }
+        }
+    }
+    if !found {
+        return
+    }
+    let tx = g.zombies[best_idx].x - g.player_x
+    let ty = g.zombies[best_idx].y - g.player_y
+    let base_angle = std.f32.atan2(ty, tx)
+    let speed: f32 = 430.0
+    let dmg = bullet_damage_for_level(g.level)
+
+    if g.level <= 2 {
+        let (s, c) = std.f32.sin_cos(base_angle)
+        g.bullets.push(Bullet {
+            x: g.player_x,
+            y: g.player_y,
+            vx: c * speed,
+            vy: s * speed,
+            damage: dmg,
+            ttl_ms: 1400,
+        })
+    } else if g.level == 3 {
+        let (s1, c1) = std.f32.sin_cos(base_angle - 0.13)
+        let (s2, c2) = std.f32.sin_cos(base_angle + 0.13)
+        g.bullets.push(Bullet {
+            x: g.player_x,
+            y: g.player_y,
+            vx: c1 * speed,
+            vy: s1 * speed,
+            damage: dmg,
+            ttl_ms: 1400,
+        })
+        g.bullets.push(Bullet {
+            x: g.player_x,
+            y: g.player_y,
+            vx: c2 * speed,
+            vy: s2 * speed,
+            damage: dmg,
+            ttl_ms: 1400,
+        })
+    } else {
+        let (s0, c0) = std.f32.sin_cos(base_angle)
+        let (s1, c1) = std.f32.sin_cos(base_angle - 0.21)
+        let (s2, c2) = std.f32.sin_cos(base_angle + 0.21)
+        g.bullets.push(Bullet {
+            x: g.player_x,
+            y: g.player_y,
+            vx: c0 * speed,
+            vy: s0 * speed,
+            damage: dmg,
+            ttl_ms: 1400,
+        })
+        g.bullets.push(Bullet {
+            x: g.player_x,
+            y: g.player_y,
+            vx: c1 * speed,
+            vy: s1 * speed,
+            damage: dmg,
+            ttl_ms: 1400,
+        })
+        g.bullets.push(Bullet {
+            x: g.player_x,
+            y: g.player_y,
+            vx: c2 * speed,
+            vy: s2 * speed,
+            damage: dmg,
+            ttl_ms: 1400,
+        })
+    }
+    g.fire_cd_ms = fire_cooldown_for_level(g.level)
+}
+
+priv fn step_bullets(mut g: Game, dt_s: f32, dt_ms: u32) {
+    for bi in 0u64..g.bullets.len() {
+        if g.bullets[bi].ttl_ms == 0 {
+            continue
+        }
+        g.bullets[bi].ttl_ms = sub_sat_u32(g.bullets[bi].ttl_ms, dt_ms)
+        let nx = g.bullets[bi].x + g.bullets[bi].vx * dt_s
+        let ny = g.bullets[bi].y + g.bullets[bi].vy * dt_s
+        g.bullets[bi].x = nx
+        g.bullets[bi].y = ny
+        if nx < -12.0 || nx > ARENA_W + 12.0 || ny < -12.0 || ny > ARENA_H + 12.0 {
+            g.bullets[bi].ttl_ms = 0
+            continue
+        }
+        let dmg = g.bullets[bi].damage
+        for zi in 0u64..g.zombies.len() {
+            if g.zombies[zi].hp == 0 {
+                continue
+            }
+            let dx = g.zombies[zi].x - nx
+            let dy = g.zombies[zi].y - ny
+            let hit_r = g.zombies[zi].radius + 5.0
+            if dx * dx + dy * dy <= hit_r * hit_r {
+                g.zombies[zi].hp = sub_sat_u32(g.zombies[zi].hp, dmg)
+                g.bullets[bi].ttl_ms = 0
+                break
+            }
+        }
+    }
+    g.bullets.retain { b => b.ttl_ms > 0 }
+}
+
+priv fn reap_dead_zombies(mut g: Game) {
+    for i in 0u64..g.zombies.len() {
+        if g.zombies[i].hp == 0 {
+            let z = g.zombies[i]
+            g.score = g.score + z.score_value
+            g.kills = g.kills + 1
+            let drop_med = match z.kind {
+                ZombieKind.Brute => true,
+                ZombieKind.Boss => true,
+                _ => rng_u32(mut g.rng, 100) < 12,
+            }
+            let orb_kind = if drop_med { OrbKind.Medkit } else { OrbKind.Xp }
+            g.orbs.push(Orb {
+                x: z.x,
+                y: z.y,
+                kind: orb_kind,
+                ttl_ms: 14000,
+            })
+        }
+    }
+    g.zombies.retain { z => z.hp > 0 }
+}
+
+priv fn step_zombies(mut g: Game, dt_s: f32) {
+    let px = g.player_x
+    let py = g.player_y
+    for i in 0u64..g.zombies.len() {
+        let zx = g.zombies[i].x
+        let zy = g.zombies[i].y
+        let dx = px - zx
+        let dy = py - zy
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        if dist > 0.001 {
+            let step = g.zombies[i].speed * dt_s
+            let r = g.zombies[i].radius
+            let nx = std.f32.clamp(zx + (dx / dist) * step, r, ARENA_W - r)
+            let ny = std.f32.clamp(zy + (dy / dist) * step, r, ARENA_H - r)
+            g.zombies[i].x = nx
+            g.zombies[i].y = ny
+        }
+        // Check contact damage with player
+        let cdx = g.zombies[i].x - px
+        let cdy = g.zombies[i].y - py
+        let touch_r = g.zombies[i].radius + PLAYER_RADIUS - 2.0
+        if cdx * cdx + cdy * cdy <= touch_r * touch_r {
+            if g.invuln_ms == 0 {
+                g.hp = sub_sat_u32(g.hp, g.zombies[i].damage)
+                g.invuln_ms = 650
+                if g.hp == 0 {
+                    g.status = Status.Lost
+                }
+            }
+        }
+    }
+}
+
+priv fn step_orbs(mut g: Game, dt_s: f32, dt_ms: u32) {
+    let px = g.player_x
+    let py = g.player_y
+    for i in 0u64..g.orbs.len() {
+        if g.orbs[i].ttl_ms == 0 {
+            continue
+        }
+        g.orbs[i].ttl_ms = sub_sat_u32(g.orbs[i].ttl_ms, dt_ms)
+        let dx = px - g.orbs[i].x
+        let dy = py - g.orbs[i].y
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        let pull_r: f32 = match g.orbs[i].kind {
+            OrbKind.Xp => 90.0,
+            OrbKind.Medkit => 68.0,
+        }
+        if dist < pull_r && dist > 0.001 {
+            let pull_step = 240.0 * dt_s
+            g.orbs[i].x = g.orbs[i].x + (dx / dist) * pull_step
+            g.orbs[i].y = g.orbs[i].y + (dy / dist) * pull_step
+        }
+        let ndx = px - g.orbs[i].x
+        let ndy = py - g.orbs[i].y
+        let pick_r = PLAYER_RADIUS + 8.0
+        if ndx * ndx + ndy * ndy <= pick_r * pick_r {
+            g.orbs[i].ttl_ms = 0
+            match g.orbs[i].kind {
+                OrbKind.Xp => {
+                    g.score = g.score + 5
+                    g.nova_charge = std.num.min(g.nova_charge + 12, 100)
+                    if g.level < 4 {
+                        g.xp = g.xp + 1
+                        if g.xp >= g.xp_next {
+                            g.xp = g.xp - g.xp_next
+                            g.level = g.level + 1
+                            g.xp_next = g.xp_next + 4
+                            g.score = g.score + 25
+                        }
+                    }
+                }
+                OrbKind.Medkit => {
+                    g.hp = std.num.min(g.hp + 25, g.max_hp)
+                    g.score = g.score + 15
+                }
+            }
+        }
+    }
+    g.orbs.retain { o => o.ttl_ms > 0 }
+}
+
+priv fn advance_wave_if_clear(mut g: Game) {
+    if g.status != Status.Playing {
+        return
+    }
+    if g.wave_pause_ms > 0 {
+        return
+    }
+    if g.wave == MAX_WAVES && !g.boss_spawned {
+        return
+    }
+    if g.wave_to_spawn == 0 && g.zombies.is_empty() {
+        if g.wave >= MAX_WAVES {
+            g.status = Status.Won
+            g.score = g.score + 500
+        } else {
+            g.wave = g.wave + 1
+            g.wave_to_spawn = wave_spawn_count(g.wave)
+            g.wave_spawn_cd_ms = 300
+            g.wave_pause_ms = 1400
+            g.hp = std.num.min(g.hp + 15, g.max_hp)
+            g.score = g.score + 50
+        }
+    }
+}
+
+pub fn step_game(mut g: Game, dt_ms_raw: u32, move_x_raw: f32, move_y_raw: f32, nova_pressed: bool) -> u32 {
+    if g.status != Status.Playing {
+        return status_code(g.status)
+    }
+    let dt_ms = std.num.clamp(dt_ms_raw, 1, 100)
+    let dt_s = dt_ms.to_f32() / 1000.0
+    g.elapsed_ms = g.elapsed_ms + dt_ms
+    g.invuln_ms = sub_sat_u32(g.invuln_ms, dt_ms)
+    g.nova_flash_ms = sub_sat_u32(g.nova_flash_ms, dt_ms)
+
+    // Passive Nova recharge: +1 every 160 ms (~6.25%/s)
+    if g.nova_charge < 100 {
+        g.nova_accum_ms = g.nova_accum_ms + dt_ms
+        while g.nova_accum_ms >= 160 && g.nova_charge < 100 {
+            g.nova_accum_ms = g.nova_accum_ms - 160
+            g.nova_charge = g.nova_charge + 1
+        }
+    }
+
+    // Move player with diagonal normalization
+    let mx = sanitize_axis(move_x_raw)
+    let my = sanitize_axis(move_y_raw)
+    let mag = std.f32.sqrt(mx * mx + my * my)
+    if mag > 0.01 {
+        let scale = if mag > 1.0 { 1.0 / mag } else { 1.0 }
+        let nx = g.player_x + mx * scale * PLAYER_SPEED * dt_s
+        let ny = g.player_y + my * scale * PLAYER_SPEED * dt_s
+        g.player_x = std.f32.clamp(nx, PLAYER_RADIUS, ARENA_W - PLAYER_RADIUS)
+        g.player_y = std.f32.clamp(ny, PLAYER_RADIUS, ARENA_H - PLAYER_RADIUS)
+    }
+
+    if nova_pressed {
+        trigger_nova(mut g)
+    }
+
+    spawn_wave_enemies(mut g, dt_ms)
+    fire_auto_weapon(mut g, dt_ms)
+    step_bullets(mut g, dt_s, dt_ms)
+    reap_dead_zombies(mut g)
+    step_zombies(mut g, dt_s)
+    if g.status == Status.Playing {
+        step_orbs(mut g, dt_s, dt_ms)
+        advance_wave_if_clear(mut g)
+    }
+    status_code(g.status)
+}
+
+pub fn write_snapshot(g: Game, mut out: [f32]) -> u32 {
+    if out.len() < SNAPSHOT_HEADER {
+        return 0
+    }
+    let idx: u64 = SNAPSHOT_HEADER
+
+    let z_written: u64 = 0
+    for i in 0u64..g.zombies.len() {
+        if idx + 6 > out.len() {
+            break
+        }
+        let z = g.zombies[i]
+        out[idx] = z.x
+        out[idx + 1] = z.y
+        out[idx + 2] = z.hp.to_f32()
+        out[idx + 3] = z.max_hp.to_f32()
+        out[idx + 4] = zombie_kind_code(z.kind).to_f32()
+        out[idx + 5] = z.radius
+        idx = idx + 6
+        z_written = z_written + 1
+    }
+
+    let b_written: u64 = 0
+    for i in 0u64..g.bullets.len() {
+        if idx + 4 > out.len() {
+            break
+        }
+        let b = g.bullets[i]
+        out[idx] = b.x
+        out[idx + 1] = b.y
+        out[idx + 2] = b.vx
+        out[idx + 3] = b.vy
+        idx = idx + 4
+        b_written = b_written + 1
+    }
+
+    let o_written: u64 = 0
+    for i in 0u64..g.orbs.len() {
+        if idx + 3 > out.len() {
+            break
+        }
+        let o = g.orbs[i]
+        out[idx] = o.x
+        out[idx + 1] = o.y
+        out[idx + 2] = orb_kind_code(o.kind).to_f32()
+        idx = idx + 3
+        o_written = o_written + 1
+    }
+
+    out[0] = status_code(g.status).to_f32()
+    out[1] = g.score.to_f32()
+    out[2] = g.wave.to_f32()
+    out[3] = MAX_WAVES.to_f32()
+    out[4] = g.hp.to_f32()
+    out[5] = g.max_hp.to_f32()
+    out[6] = g.player_x
+    out[7] = g.player_y
+    out[8] = g.invuln_ms.to_f32()
+    out[9] = g.level.to_f32()
+    out[10] = g.xp.to_f32()
+    out[11] = g.xp_next.to_f32()
+    out[12] = g.nova_charge.to_f32()
+    out[13] = g.nova_flash_ms.to_f32()
+    out[14] = g.wave_pause_ms.to_f32()
+    out[15] = g.kills.to_f32()
+    out[16] = g.elapsed_ms.to_f32()
+    out[17] = z_written.to_f32()
+    out[18] = b_written.to_f32()
+    out[19] = o_written.to_f32()
+    idx.to_u32()
+}
+
+pub fn render_ascii(g: Game) -> str {
+    let cols: u64 = 24
+    let rows: u64 = 16
+    let grid = Vec.filled<u8>(cols * rows, 46u8) // '.'
+
+    // Orbs
+    for i in 0u64..g.orbs.len() {
+        let cx = std.num.clamp((g.orbs[i].x / ARENA_W * cols.to_f32()).to_u64(), 0, cols - 1)
+        let cy = std.num.clamp((g.orbs[i].y / ARENA_H * rows.to_f32()).to_u64(), 0, rows - 1)
+        let ch: u8 = match g.orbs[i].kind {
+            OrbKind.Xp => 42u8,     // '*'
+            OrbKind.Medkit => 43u8, // '+'
+        }
+        grid[cy * cols + cx] = ch
+    }
+
+    // Bullets
+    for i in 0u64..g.bullets.len() {
+        let cx = std.num.clamp((g.bullets[i].x / ARENA_W * cols.to_f32()).to_u64(), 0, cols - 1)
+        let cy = std.num.clamp((g.bullets[i].y / ARENA_H * rows.to_f32()).to_u64(), 0, rows - 1)
+        grid[cy * cols + cx] = 111u8 // 'o'
+    }
+
+    // Zombies
+    for i in 0u64..g.zombies.len() {
+        let cx = std.num.clamp((g.zombies[i].x / ARENA_W * cols.to_f32()).to_u64(), 0, cols - 1)
+        let cy = std.num.clamp((g.zombies[i].y / ARENA_H * rows.to_f32()).to_u64(), 0, rows - 1)
+        let ch: u8 = match g.zombies[i].kind {
+            ZombieKind.Walker => 122u8, // 'z'
+            ZombieKind.Runner => 114u8, // 'r'
+            ZombieKind.Brute => 66u8,   // 'B'
+            ZombieKind.Boss => 88u8,    // 'X'
+        }
+        grid[cy * cols + cx] = ch
+    }
+
+    // Player
+    let px = std.num.clamp((g.player_x / ARENA_W * cols.to_f32()).to_u64(), 0, cols - 1)
+    let py = std.num.clamp((g.player_y / ARENA_H * rows.to_f32()).to_u64(), 0, rows - 1)
+    grid[py * cols + px] = 64u8 // '@'
+
+    let st_label = match g.status {
+        Status.Playing => "PLAYING",
+        Status.Won => "VICTORY",
+        Status.Lost => "DEFEAT",
+    }
+    let out = std.bytes.Bytes.with_capacity(600)
+    out.push_str("BLOOD HORDE [")
+    out.push_str(st_label)
+    out.push_str("] Wave ")
+    out.push_u64(g.wave.to_u64())
+    out.push_str("/")
+    out.push_u64(MAX_WAVES.to_u64())
+    out.push_str(" | HP ")
+    out.push_u64(g.hp.to_u64())
+    out.push_str("/")
+    out.push_u64(g.max_hp.to_u64())
+    out.push_str(" | Score ")
+    out.push_u64(g.score.to_u64())
+    out.push_str(" | Kills ")
+    out.push_u64(g.kills.to_u64())
+    out.push_str(" | Lv")
+    out.push_u64(g.level.to_u64())
+    out.push_str(" | Nova ")
+    out.push_u64(g.nova_charge.to_u64())
+    out.push_str("%\n")
+    out.push_str("+------------------------+\n")
+    for r in 0u64..rows {
+        out.push_byte(124u8) // '|'
+        for c in 0u64..cols {
+            out.push_byte(grid[r * cols + c])
+        }
+        out.push_str("|\n")
+    }
+    out.push_str("+------------------------+\n")
+    out.to_str() ?? ""
+}
